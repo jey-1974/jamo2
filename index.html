@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>한글 자모 맞추기 퀴즈 (실시간 링크 연동)</title>
+    <!-- 한글 조합 라이브러리 -->
+    <script src="https://unpkg.com/hangul-js" type="text/javascript"></script>
+    <!-- 실시간 P2P 통신 라이브러리 (서버 없이 브라우저간 통신) -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    
+    <style>
+        body { font-family: 'Malgun Gothic', sans-serif; background-color: #f4f4f9; margin: 0; padding: 20px; }
+        h1, h2 { text-align: center; color: #333; }
+        
+        /* 공통 원고지 스타일 */
+        .wongoji-container { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin: 40px 0; padding: 20px; }
+        .wongoji-box { width: 70px; height: 70px; border: 3px solid #e57373; font-size: 40px; font-weight: bold; display: flex; justify-content: center; align-items: center; color: #333; background-color: #fff9f9; }
+
+        /* 선생님(관리자) 화면 전용 스타일 */
+        #admin-view { max-width: 800px; margin: 0 auto; background: white; padding: 30px; border-radius: 15px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+        .control-group { margin-bottom: 20px; padding: 20px; background: #f8f9fa; border-radius: 10px; border: 1px solid #ddd; }
+        /* 입력창 텍스트가 그대로 보이도록 수정 */
+        input[type="text"] { padding: 10px; font-size: 18px; border: 1px solid #ccc; border-radius: 5px; }
+        #jamo-input { width: 60px; text-align: center; font-size: 24px; }
+        
+        button { background-color: #4CAF50; color: white; border: none; padding: 10px 20px; font-size: 16px; border-radius: 5px; cursor: pointer; font-weight: bold; margin: 5px; }
+        button:hover { background-color: #45a049; }
+        .btn-warning { background-color: #ff9800; }
+        .btn-danger { background-color: #f44336; }
+
+        .link-box { margin-top: 10px; padding: 15px; background: #e3f2fd; border-radius: 5px; color: #0d47a1; text-align: center; font-size: 18px; word-break: break-all; }
+        
+        /* 학생 화면 전용 스타일 */
+        #student-view { display: none; height: 100vh; flex-direction: column; justify-content: center; align-items: center; }
+        .waiting-msg { font-size: 30px; color: #777; margin-top: 50px; text-align: center; }
+        .status-badge { display: inline-block; padding: 5px 10px; border-radius: 15px; background: #4CAF50; color: white; font-size: 14px; margin-left: 10px; }
+    </style>
+</head>
+<body>
+
+    <!-- ==================== 선생님(관리자) 화면 ==================== -->
+    <div id="admin-view">
+        <h1>🧑‍🏫 관리자 (선생님) 모드</h1>
+        
+        <div class="control-group">
+            <h3>1. 학생 초대 링크</h3>
+            <p>서버 연결 중입니다... 잠시만 기다려주세요.</p>
+            <div class="link-box" id="link-info" style="display:none;">
+                <strong>학생 접속 링크:</strong><br>
+                <a id="share-link" href="#" target="_blank" style="color: #1976D2; font-weight: bold;"></a>
+                <br><br>
+                <button onclick="copyLink()">📋 링크 복사하기</button>
+            </div>
+            <p>현재 접속한 학생 화면 수: <span id="student-count" style="font-weight:bold; color:blue;">0</span>명</p>
+        </div>
+
+        <div class="control-group">
+            <h3>2. 문제 출제</h3>
+            <!-- type="password" 를 type="text" 로 변경하여 텍스트가 그대로 보이게 함 -->
+            <input type="text" id="sentence-input" placeholder="정답 문장을 입력하세요" style="width: 300px;" autocomplete="off">
+            <button onclick="startGame()">문제 전송 및 시작</button>
+        </div>
+
+        <div class="control-group" id="game-controls" style="display:none; background: #e8f5e9;">
+            <h3>3. 게임 진행</h3>
+            <label for="jamo-input"><b>자음/모음 입력:</b></label>
+            <input type="text" id="jamo-input" maxlength="1" placeholder="ㄱ" onkeypress="handleKeyPress(event)">
+            <button onclick="submitJamo()">화면에 띄우기 (Enter)</button>
+            <button class="btn-warning" onclick="showAnswer()">정답 전체 보기</button>
+            <button class="btn-danger" onclick="resetGame()">새 문제 내기</button>
+            
+            <p style="margin-top: 15px;"><strong>현재 나온 자모: </strong><span id="revealed-text">없음</span></p>
+            
+            <!-- 선생님 확인용 미니 원고지 -->
+            <div style="transform: scale(0.6); transform-origin: top left; margin-top: 20px;">
+                <div class="wongoji-container" id="admin-wongoji"></div>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- ==================== 학생 화면 ==================== -->
+    <div id="student-view">
+        <h1 style="font-size: 50px; margin-bottom: 20px;">📝 낱말 조립 퀴즈 <span class="status-badge" id="connection-status">연결 중...</span></h1>
+        <div class="waiting-msg" id="waiting-msg">선생님이 문제를 내고 있습니다.<br>잠시만 기다려주세요!</div>
+        <div class="wongoji-container" id="student-wongoji"></div>
+    </div>
+
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        const isStudentMode = urlParams.get('mode') === 'student';
+        const roomId = urlParams.get('room');
+
+        let targetSentence = "";
+        let revealedJamos = [];
+
+        // PeerJS 변수
+        let peer;
+        let connections = []; // 선생님용: 접속한 학생들 목록
+        let hostConnection;   // 학생용: 선생님과의 연결
+
+        if (isStudentMode) {
+            // ==================== 학생 모드 로직 ====================
+            document.getElementById('admin-view').style.display = 'none';
+            document.getElementById('student-view').style.display = 'flex';
+
+            peer = new Peer();
+            
+            peer.on('open', (id) => {
+                hostConnection = peer.connect(roomId);
+                
+                hostConnection.on('open', () => {
+                    document.getElementById('connection-status').innerText = "연결 완료!";
+                    document.getElementById('connection-status').style.background = "#4CAF50";
+                });
+
+                hostConnection.on('data', (data) => {
+                    if (data.status === 'playing') {
+                        targetSentence = data.sentence;
+                        revealedJamos = data.revealed;
+                        document.getElementById('waiting-msg').style.display = 'none';
+                        renderBoard('student-wongoji');
+                    } else if (data.status === 'waiting') {
+                        document.getElementById('student-wongoji').innerHTML = '';
+                        document.getElementById('waiting-msg').style.display = 'block';
+                    }
+                });
+
+                hostConnection.on('close', () => {
+                    document.getElementById('connection-status').innerText = "연결 끊김";
+                    document.getElementById('connection-status').style.background = "#f44336";
+                });
+            });
+
+        } else {
+            // ==================== 관리자(선생님) 로직 ====================
+            peer = new Peer(); 
+            
+            peer.on('open', (id) => {
+                const baseUrl = window.location.href.split('?')[0];
+                const studentLink = `${baseUrl}?mode=student&room=${id}`;
+                
+                document.getElementById('share-link').href = studentLink;
+                document.getElementById('share-link').innerText = studentLink;
+                document.getElementById('link-info').style.display = 'block';
+                document.querySelector('#admin-view p').style.display = 'none';
+            });
+
+            peer.on('connection', (conn) => {
+                connections.push(conn);
+                updateStudentCount();
+
+                conn.on('open', () => {
+                    if(targetSentence) {
+                        conn.send({ status: 'playing', sentence: targetSentence, revealed: revealedJamos });
+                    }
+                });
+
+                conn.on('close', () => {
+                    connections = connections.filter(c => c.peer !== conn.peer);
+                    updateStudentCount();
+                });
+            });
+        }
+
+        // ==================== 관리자 UI 제어 함수 ====================
+        function updateStudentCount() {
+            document.getElementById('student-count').innerText = connections.length;
+        }
+
+        function copyLink() {
+            const link = document.getElementById('share-link').innerText;
+            navigator.clipboard.writeText(link).then(() => alert("링크가 복사되었습니다! 학생들에게 공유해주세요."));
+        }
+
+        function broadcastState(status) {
+            const state = { status: status, sentence: targetSentence, revealed: revealedJamos };
+            connections.forEach(conn => conn.send(state));
+        }
+
+        function startGame() {
+            const inputElement = document.getElementById('sentence-input');
+            targetSentence = inputElement.value; // .trim() 제거 (앞뒤 띄어쓰기도 살릴 수 있음)
+
+            if (!targetSentence) {
+                alert("문장을 입력해주세요!"); return;
+            }
+
+            revealedJamos = [];
+            updateAdminUI();
+            
+            document.getElementById('game-controls').style.display = 'block';
+            document.getElementById('jamo-input').focus();
+            renderBoard('admin-wongoji');
+            
+            broadcastState('playing');
+        }
+
+        function submitJamo() {
+            const jamoInput = document.getElementById('jamo-input');
+            const jamo = jamoInput.value.trim();
+
+            if (jamo && !revealedJamos.includes(jamo)) {
+                revealedJamos.push(jamo);
+                updateAdminUI();
+                renderBoard('admin-wongoji');
+                broadcastState('playing');
+            }
+            jamoInput.value = ""; 
+            jamoInput.focus();
+        }
+
+        function handleKeyPress(event) {
+            if (event.key === 'Enter') submitJamo();
+        }
+
+        function showAnswer() {
+            const allJamos = Hangul.disassemble(targetSentence);
+            revealedJamos = [...new Set(allJamos)];
+            updateAdminUI();
+            renderBoard('admin-wongoji');
+            broadcastState('playing');
+        }
+
+        function resetGame() {
+            targetSentence = "";
+            revealedJamos = [];
+            document.getElementById('sentence-input').value = "";
+            document.getElementById('game-controls').style.display = 'none';
+            document.getElementById('admin-wongoji').innerHTML = '';
+            broadcastState('waiting');
+        }
+
+        function updateAdminUI() {
+            document.getElementById('revealed-text').innerText = revealedJamos.length > 0 ? revealedJamos.join(", ") : "없음";
+        }
+
+        // ==================== 공통 원고지 렌더링 로직 ====================
+        function renderBoard(targetElementId) {
+            const board = document.getElementById(targetElementId);
+            board.innerHTML = ""; 
+
+            for (let i = 0; i < targetSentence.length; i++) {
+                const char = targetSentence[i];
+                
+                // 띄어쓰기일 경우 똑같은 모양의 빈 원고지 칸 생성
+                if (char === " ") {
+                    board.innerHTML += `<div class="wongoji-box"></div>`;
+                    continue;
+                }
+
+                if (!Hangul.isHangul(char) && !Hangul.isConsonant(char) && !Hangul.isVowel(char)) {
+                    board.innerHTML += `<div class="wongoji-box">${char}</div>`;
+                    continue;
+                }
+
+                const disassembled = Hangul.disassemble(char);
+                const toAssemble = disassembled.filter(jamo => revealedJamos.includes(jamo));
+                
+                let resultChar = "";
+                if (toAssemble.length > 0) resultChar = Hangul.assemble(toAssemble);
+
+                board.innerHTML += `<div class="wongoji-box">${resultChar}</div>`;
+            }
+        }
+    </script>
+</body>
+</html>
